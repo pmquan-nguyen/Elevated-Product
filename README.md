@@ -1,41 +1,60 @@
-# Elevated — Smart Aquarium IoT
+# Elevated Smart Aquarium
 
-Project workspace for a smart aquarium system that monitors water temperature and pH, and controls fish feeding through a website. The ESP32 sends sensor readings to the backend and receives authenticated feed commands. See [system contracts](docs/contracts.md) for the agreed data formats, API behavior, timing, and safety rules.
+Thiết bị ESP32 đo nhiệt độ và pH cho bể cá, gửi số đo mỗi 15 giây lên backend; website hiển thị số đo hiện tại, biểu đồ, cảnh báo và cài đặt ngưỡng.
 
-## Repository layout
-
-```text
-Elevated/
-├── README.md
-├── .gitignore
-├── docs/                 # Architecture diagram and interface contracts
-├── firmware/             # ESP32 firmware (PlatformIO)
-│   ├── platformio.ini
-│   ├── src/
-│   └── include/
-├── frontend/             # Website application
-├── hardware/             # Bill of materials and hardware notes
-├── data/synthetic/       # Generated data for development and demos
-├── tests/                # Unit and integration tests
-└── firebase.rules.json   # Firebase Realtime Database rules
+```
+DS18B20 + đầu dò pH ─► ESP32 (firmware) ─HTTPS─► Backend Express/TS ─► Firebase RTDB
+                         └─ LCD 16x2                │                 + Firebase Auth
+                                                    └─► Website React (Dashboard, Analytics, Alerts, Settings)
 ```
 
-## Current setup
+## Cấu trúc
 
-- Firmware target: ESP32 DevKit (`esp32dev`) using Arduino framework.
-- Sensor telemetry interval: 15 seconds.
-- Website data refresh interval: 15 seconds.
-- Feed-command polling interval: 2 seconds over HTTPS.
-- The repo includes starter structure and configuration files. Application code, tests, synthetic datasets, and the latest architecture diagram can be added in their respective folders.
+| Thư mục | Nội dung |
+|---|---|
+| `firmware/` | Firmware ESP32 (PlatformIO), bộ test và trình giả lập chạy trên máy tính |
+| `backend/` | API Express + TypeScript, cảnh báo, thống kê, xuất CSV/JSON, xác thực Firebase |
+| `frontend/` | Website React (Vite) |
+| `firebase/` | Luật bảo mật RTDB, index, cấu hình emulator |
+| `hardware/` | Bản vẽ 3D OpenSCAD và STL, sơ đồ nối dây, BOM |
+| `tools/` | Giả lập thiết bị, contract test, chạy thử toàn hệ thống |
+| `docs/` | Danh sách việc, hướng dẫn, API, contract, kết quả test |
 
-## Getting started
+## Chạy thử trên máy (không cần phần cứng, không cần Firebase)
 
-1. Read [docs/contracts.md](docs/contracts.md) before implementing or integrating components.
-2. Add the ESP32 application in `firmware/src/` and shared headers in `firmware/include/`.
-3. Add the website in `frontend/`.
-4. Track confirmed components and requirements in `hardware/bom.csv`.
-5. Keep credentials out of source control; use environment-specific configuration and deployment secrets.
+```bash
+cd backend && npm ci && npm run demo        # API + dữ liệu mẫu 7 ngày, cổng 8080, thiết bị giả sẵn gửi số đo mỗi 15 giây
+cd frontend && npm ci && npm run dev        # http://localhost:5173
+```
 
-## Firebase security
+Muốn thử một kịch bản lỗi bằng bộ giả lập thì tắt thiết bị giả sẵn có, nếu không hai nguồn cùng gửi và cảnh báo sẽ bật tắt liên tục:
 
-`firebase.rules.json` denies writes from all Firebase clients. Only authenticated members of a tank can read its `latest`, `readings`, `feed_commands`, and `feeding_schedule` nodes; other paths are closed. The backend owns all writes through the Firebase Admin SDK, including membership at `tank_members/{tank_id}/{uid}: true`. It must verify user authorization for every `/api/v1` request before reading or writing data, since Admin SDK operations bypass database rules. The website and ESP32 use the backend API as described in `docs/contracts.md`; they do not need direct RTDB access. These read rules also protect data if a Firebase client is used later. Provision membership only on the trusted backend, and never place service account credentials in the frontend or firmware.
+```bash
+cd backend && npm run demo:sim              # như npm run demo nhưng không có thiết bị giả sẵn
+DEVICE_TOKEN=demo-device-token node tools/simulator/simulate.mjs --scenario heater_fail
+```
+
+Chế độ demo dùng bộ nhớ tạm và đăng nhập giả; backend từ chối cả hai khi `NODE_ENV=production`.
+
+## Chạy test
+
+```bash
+cd firmware && make test              # logic firmware trên máy tính
+cd backend && npm test                # API, nghiệp vụ, contract với firmware
+cd backend && npm run test:emulator   # luật RTDB trên Firebase emulator (cần Java)
+cd frontend && npm test               # website
+```
+
+## Hướng dẫn
+
+1. [Tạo Firebase và triển khai](docs/setup-firebase.md): tạo project, khóa bí mật, cấp token thiết bị, deploy lên Render.
+2. [In 3D](hardware/cad/README.md): đo lại kích thước thật trước khi in.
+3. [Nối dây](hardware/wiring.md) và [BOM](hardware/bom.csv).
+4. [Lắp linh kiện vào hộp từng bước](docs/assembly.md).
+5. [Nạp firmware, hiệu chuẩn pH và test phần cứng](docs/bring-up.md).
+
+Tham khảo: [danh sách việc](docs/tasks.md), [API](docs/api.md), [contract dữ liệu](docs/contracts.md), [kết quả test](docs/test_results.md).
+
+## Bí mật
+
+Không commit `.env`, `firmware/include/secrets.h` hay file service account. Dùng `backend/.env.example` và `firmware/include/secrets.h.example` làm mẫu. CI có bước kiểm tra việc này.

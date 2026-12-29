@@ -1,200 +1,87 @@
-# Smart Aquarium — interface contracts (v1)
+# Smart Aquarium – Interface Contracts (v1, bản không có bộ cho ăn)
 
-Áp dụng cho hệ thống đo nhiệt độ nước, pH và cho cá ăn qua website. Kiến trúc mục tiêu: cảm biến → ESP32 → Wi‑Fi → backend → website; website gửi yêu cầu cho ăn tới backend rồi tới ESP32. ESP32 quyết định và điều khiển servo tại thiết bị. Các giá trị phần cứng và ngưỡng sinh học vẫn cần xác nhận trước khi chạy trên bể thật.
+Tài liệu này khớp với code hiện tại: firmware `firmware/lib/aquarium_core`, kiểm tra ở backend `backend/src/domain/contract.ts`.
+Bộ cho ăn (servo) đã bị bỏ khỏi phạm vi nên không có contract nào cho nó. Contract 2 cũ (lệnh cho ăn) không còn dùng.
+Mọi thời gian lưu và gửi đều là UTC dạng ISO 8601 có `Z`; website hiển thị theo giờ Asia/Ho_Chi_Minh (SYS-NFR-08).
 
-## Quy ước chung
+## Contract 1 — Thiết bị → Backend (C6)
 
-- Mọi JSON dùng UTF-8, tên trường `snake_case`, thời gian UTC theo ISO 8601 (`2026-12-03T07:00:00Z`), ID là chuỗi duy nhất. API có tiền tố `/api/v1`.
-- `device_id` xác định ESP32; `tank_id` xác định bể. Backend ánh xạ thiết bị với bể và kiểm tra quyền truy cập. ESP32 xác thực với backend bằng credential riêng của thiết bị; người dùng xác thực với website/backend. Không đặt credential trong firmware công khai hay JSON telemetry.
-- Backend lưu `received_at` do server tạo; `measured_at` chỉ đáng tin khi đồng hồ ESP32 đã đồng bộ. Nếu chưa đồng bộ, gửi `uptime_ms`, đặt `measured_at: null`; backend không suy diễn thời gian đo chính xác từ đồng hồ thiết bị.
-- Mỗi bản tin có `schema_version: 1`. Giá trị thiếu/không hợp lệ là `null` kèm `status`, không dùng `0` làm giá trị thay thế. HTTP qua TLS; ESP32 chỉ chấp nhận lệnh từ backend đã xác thực.
-
-## Contract 1 — Sensor Data (ESP32 ↔ backend)
-
-**Người thống nhất:** Quân, Hùng và Khoa; Hằng kiểm tra phần chất lượng dữ liệu.
-
-| Hạng mục | Quy ước |
-| --- | --- |
-| Luồng dữ liệu | Cảm biến nhiệt độ và pH → ESP32 (áp dụng hiệu chuẩn pH) → backend |
-| Tần suất gửi | Một bản tin mỗi **15 giây** |
-| Trạng thái cảm biến | Mỗi cảm biến có trạng thái riêng; lỗi ở cảm biến này không làm mất số đo hợp lệ của cảm biến kia |
-
-`POST /api/v1/devices/{device_id}/readings`:
+`POST /api/v1/devices/{device_id}/readings` mỗi 15 giây, `Content-Type: application/json`, header `Authorization: Bearer <device token>`.
 
 ```json
 {
   "schema_version": 1,
-  "message_id": "dev-01-1042",
+  "message_id": "dev-01-51a0c3-1",
   "device_id": "dev-01",
   "tank_id": "tank-01",
-  "uptime_ms": 1042000,
-  "measured_at": "2026-12-03T07:00:00Z",
-  "temperature": {"value": 26.2, "unit": "degC", "status": "ok", "error_code": null},
-  "ph": {"value": null, "unit": "pH", "status": "error", "error_code": "READ_TIMEOUT", "calibration_id": "ph-cal-01"}
+  "uptime_ms": 15000,
+  "measured_at": "2026-12-12T00:00:15Z",
+  "temperature": { "value": 26.21, "unit": "degC", "status": "ok", "error_code": null },
+  "ph": { "value": 7.103, "unit": "pH", "status": "ok", "error_code": null, "calibration_id": "ph-cal-20261218-1" }
 }
 ```
 
-**Quy ước trạng thái và giá trị**
+| Trường | Quy tắc |
+|---|---|
+| `schema_version` | Luôn là `1` |
+| `message_id` | Duy nhất cho mỗi số đo, `[A-Za-z0-9_-]{1,96}`. Gửi lại sau khi mất mạng **giữ nguyên** `message_id` (DEV-FR-12). Firmware dùng `<device>-<mã khởi động>-<số thứ tự>` |
+| `device_id`, `tank_id` | Phải khớp thiết bị trên URL và bể đã đăng ký, `[A-Za-z0-9_-]{1,64}` |
+| `uptime_ms` | Số nguyên ≥ 0, mili giây kể từ khi khởi động |
+| `measured_at` | Thời gian đo UTC, hoặc `null` khi chưa đồng bộ NTP (DEV-FR-10). Không được ở tương lai quá 60 giây |
+| `temperature`, `ph` | `value`, `unit` (`degC` / `pH`), `status` (`ok`, `error`, `missing`), `error_code` |
+| `status: "ok"` | `value` là số trong dải đo (0–50 °C, 0–14 pH), `error_code: null` |
+| `status: "error"` | `value: null` (không bao giờ là 0, DEV-FR-05), `error_code` chữ in hoa, ví dụ `SENSOR_DISCONNECTED`, `READ_TIMEOUT`, `OUT_OF_RANGE`, `POWER_ON_VALUE`, `ADC_SATURATED`, `UNSTABLE_SIGNAL` |
+| `status: "missing"` | Cảm biến không được lắp (`SENSOR_NOT_CONFIGURED`), `value: null` |
+| `ph.calibration_id` | Mã hiệu chuẩn đang dùng trên thiết bị. `ph-cal-default` = chưa hiệu chuẩn |
 
-| `status` | Ý nghĩa | `value` | `error_code` |
-| --- | --- | --- | --- |
-| `ok` | Đọc và kiểm tra số đo thành công | Số hữu hạn | `null` |
-| `error` | Cảm biến có nhưng đọc hoặc kiểm tra thất bại | `null` | Mã lỗi cụ thể, ví dụ `READ_TIMEOUT`, `OUT_OF_RANGE`, `SENSOR_DISCONNECTED` |
-| `missing` | Cảm biến không được lắp hoặc chưa cấu hình | `null` | `SENSOR_NOT_CONFIGURED` (nếu áp dụng) |
+Không chấp nhận trường lạ. Phản hồi:
 
-Không dùng `0` để thay cho dữ liệu thiếu/lỗi. pH không có đơn vị vật lý; `unit: "pH"` chỉ là nhãn hiển thị.
+| Mã | Khi nào | Body |
+|---|---|---|
+| 201 | Lưu mới | `{"status":"created","message_id":"…","received_at":"…","backfilled":false}` |
+| 200 | Gửi lại đúng bản tin đã lưu (cùng `message_id`, cùng nội dung) | `{"status":"duplicate",…}` |
+| 400 | Sai Contract 1 (`INVALID_READING`, kèm `details` theo trường) hoặc `MEASURED_AT_IN_FUTURE` | lỗi chuẩn |
+| 401 | Thiếu hoặc sai device token (`INVALID_DEVICE_TOKEN`) | lỗi chuẩn |
+| 403 | `DEVICE_MISMATCH`, `TANK_MISMATCH`, thiết bị bị vô hiệu | lỗi chuẩn |
+| 409 | `MESSAGE_ID_CONFLICT`: `message_id` đã dùng cho nội dung khác | lỗi chuẩn |
 
-**Quy ước API và đồng bộ**
+Một số đo là **gửi bù** (`backfilled`) khi biết `measured_at` và nó đến trễ hơn 30 giây. Số đo gửi bù được lưu và tính thống kê, nhưng không thay giá trị hiện tại và không mở/đóng cảnh báo (WEB-FR-18). Số đo có `measured_at: null` được gắn `time_unverified` và để riêng khỏi thống kê theo giờ.
 
-| Tình huống | Quy tắc |
-| --- | --- |
-| Bản tin mới hợp lệ | Backend trả `201` |
-| Gửi lại bản tin giống hệt | Dùng cùng `(device_id, message_id)`; backend trả `200` |
-| Cùng ID nhưng nội dung khác | Backend từ chối với `409` |
-| Sai schema hoặc không có quyền | Backend trả `400`, `401` hoặc `403` tương ứng |
-| Thời điểm nhận | Backend tự gắn `received_at`, không sửa dữ liệu đo gốc |
-| Mất mạng và gửi bù | ESP32 gửi lại cùng `message_id`; dữ liệu hiển thị theo thời điểm đo, không coi là số đo hiện tại |
+Token thiết bị: backend chỉ lưu SHA-256 của token (`devices/{id}/token_sha256`). Token gốc được in một lần bởi `npm run provision`.
 
-**Điều kiện tích hợp:**
+## Contract 3 — Website ↔ Backend (C7)
 
-| Cần xác nhận | Ghi chú |
-| --- | --- |
-| Phần cứng | Model cảm biến, chân ESP32 và mức điện áp ADC |
-| Hiệu chuẩn pH | Công thức chuyển đổi và dung dịch hiệu chuẩn |
-| Phát hiện lỗi | Cách nhận biết đầu dò lỗi/ngắt kết nối |
-| Timestamp | Đồng bộ giờ; luôn gửi `measured_at` hoặc `uptime_ms` cùng trạng thái của từng cảm biến |
-
-## Contract 2 — Device Command (backend ↔ ESP32)
-
-**Người thống nhất:** Quân và Hùng; Khoa kiểm tra đường truyền và cấp nguồn servo. Website chỉ tạo yêu cầu; backend kiểm tra quyền, lưu lệnh và chuyển tới thiết bị. ESP32 là nơi quyết định cuối cùng dựa trên cảm biến và trạng thái thực tế.
-
-### Tóm tắt các quy ước
-
-| Hạng mục | Quy ước cần đảm bảo |
-| --- | --- |
-| **Định danh lệnh** | Mỗi lệnh có `command_id` duy nhất. Yêu cầu từ website có `idempotency_key` để tránh tạo lệnh trùng khi người dùng bấm nhiều lần hoặc gửi lại yêu cầu. |
-| **Loại và nguồn lệnh** | Dùng `type: "feed_once"`; `source` cho biết lệnh đến từ `manual` hay `schedule`. |
-| **Thông tin lệnh** | Lệnh chứa `device_id`, `tank_id`, `created_at` và `expires_at` để xác định thiết bị, bể và thời hạn thực hiện. |
-| **Trạng thái** | Backend tạo `pending`; ESP32 phản hồi `accepted`, `blocked`, `completed`, `failed`, `expired` hoặc `duplicate`; kèm `reason` khi cần. Backend lưu tiến trình để website hiển thị. |
-| **Ý nghĩa xác nhận** | `accepted` chỉ có nghĩa ESP32 đã nhận để xử lý. `completed` nghĩa chu trình servo hoàn tất, không xác nhận thức ăn thực sự đã rơi. |
-| **Chống chạy trùng** | ESP32 ghi bền `command_id` và trạng thái trước khi chạy servo, giữ ít nhất 24 giờ; mỗi ID thực hiện tối đa một chu trình kể cả sau reset. Trạng thái không chắc chắn sau reset được báo `failed`, không tự chạy lại. |
-| **Hết hạn và mất kết nối** | ESP32 không chạy lệnh hết hạn; khi kết nối lại không phát lại lệnh đã hết hạn. |
-| **Điều kiện an toàn** | ESP32 đọc cảm biến nhiệt độ tại chỗ ngay trước khi chạy servo; mẫu hợp lệ, tuổi ≤ 2 giây và trong 24–28 °C (bao gồm hai đầu). Không đạt thì trả `blocked`, không phát xung servo. |
-| **Giới hạn cho ăn** | Cách ít nhất 5 phút giữa hai lần bắt đầu chạy servo trên cùng bể; nếu quá gần, trả `blocked` với `reason: "feed_cooldown"`. |
-| **Thông số cần đo trên thiết bị** | Khẩu phần, thời gian mở servo và góc đóng/mở được đo với bộ cấp thức ăn thực tế trước khi chạy trên bể thật. |
-
-`POST /api/v1/tanks/{tank_id}/feed-commands` (người dùng → backend):
-
+REST/JSON dưới `/api/v1`, header `Authorization: Bearer <Firebase ID token>`. Chi tiết từng endpoint: [`api.md`](api.md).
+Lỗi luôn có dạng:
 ```json
-{"idempotency_key":"click-8f43","source":"manual"}
+{ "error": { "code": "FORBIDDEN", "message": "Bạn không phải thành viên của bể này", "details": { } } }
 ```
+Không phải thành viên → 403 cho mọi endpoint của bể, dù bể có tồn tại hay không (WEB-FR-02). Chỉ `admin` được ghi cài đặt, hiệu chuẩn, thành viên (WEB-FR-03).
 
-Backend tạo lệnh và trả `202` cùng `command_id`, `status: "pending"`. Lịch cho ăn tạo lệnh với `source: "schedule"` và một `idempotency_key` duy nhất cho mỗi lần chạy lịch. ESP32 gọi `GET /api/v1/devices/{device_id}/feed-commands/pending` qua HTTPS mỗi **2 giây**; backend chỉ trả lệnh chưa hết hạn của đúng thiết bị. Lệnh có dạng:
+Trạng thái mỗi chỉ số ở `/latest`:
+| `state` | Nghĩa | Website hiển thị |
+|---|---|---|
+| `ok` | Có giá trị hợp lệ trong 30 giây gần nhất | Giá trị + tuổi dữ liệu |
+| `stale` | Không có giá trị hợp lệ mới trong 30 giây (WEB-FR-11) | “Dữ liệu cũ” + giá trị hợp lệ gần nhất |
+| `invalid` | Số đo mới nhất là `error`/`missing` | “Không có dữ liệu hợp lệ” |
+| `no_data` | Chưa từng có số đo | “Không có dữ liệu hợp lệ” |
 
-```json
-{
-  "schema_version": 1,
-  "command_id": "feed-00042",
-  "device_id": "dev-01",
-  "tank_id": "tank-01",
-  "type": "feed_once",
-  "source": "manual",
-  "created_at": "2026-12-03T07:00:00Z",
-  "expires_at": "2026-12-03T07:00:10Z"
-}
-```
+`device_online` = có bản tin trong 45 giây gần nhất (WEB-FR-10). pH có `calibrated: false` khi lần hiệu chuẩn gần nhất lệch quá 0,1 pH hoặc thiết bị dùng `ph-cal-default`.
 
-ESP32 gửi sự kiện qua `POST /api/v1/devices/{device_id}/feed-commands/{command_id}/events` với `event_id` duy nhất, `status: accepted | blocked | completed | failed | expired | duplicate`, `reason` (ví dụ `temp_stale`, `temp_out_of_range`, `sensor_invalid`, `servo_error`, `feed_cooldown`) và `reported_at` (UTC nếu đồng bộ giờ, nếu không là `null`) cùng `uptime_ms`. Backend gắn `received_at`; gửi lại cùng `(command_id, event_id)` không tạo thêm sự kiện. `accepted` là đã nhận để xử lý; `completed` nghĩa là đã hoàn tất chu trình điều khiển servo, **không chứng minh thức ăn đã rơi**. Backend lưu tiến trình và website hiển thị trạng thái cuối cùng.
+## Contract 4 — Xuất dữ liệu (C9)
 
-ESP32 chỉ thực hiện mỗi `command_id` tối đa một chu trình; ghi bền ID và quyết định trước khi phát xung servo, giữ ít nhất 24 giờ. Nếu reset trong lúc đang chạy và không xác định được servo đã hoàn tất hay chưa, báo `failed` với `reason: "reset_during_feed"` và không chạy lại. Lệnh hết hạn, sai thiết bị/bể, hoặc thiếu xác thực không được thực thi. Mỗi sự kiện lịch chỉ ra một quyết định; sự kiện bị chặn được bỏ qua, không tự chạy bù khi nhiệt độ hồi phục. Khi mất mạng, không phát lại lệnh đã hết hạn.
+`GET /api/v1/tanks/{tank}/export?from=&to=&format=csv|json&dataset=readings|stats|all`, tối đa 31 ngày mỗi lần.
 
-**Safety gate từ Lab 04:** ESP32 đọc nhiệt độ ngay trước khi thực hiện, độc lập với chu kỳ gửi telemetry 15 giây. Chỉ cho ăn nếu mẫu hợp lệ, tuổi mẫu ≤ 2 giây và **24–28 °C (bao gồm hai đầu)**. Nếu không đạt, không phát xung servo, ghi `blocked` và hiển thị `FEED BLOCKED` trên LCD trong 1 giây. Khoảng 24–28 °C là giả định của nhóm, chưa phải ngưỡng phù hợp cho mọi loài cá; cần xác nhận với loài cá cụ thể trước khi chạy thật.
+CSV số đo (UTF-8 có BOM để Excel đọc đúng tiếng Việt), cột:
+`tank_id, device_id, message_id, measured_at, received_at, uptime_ms, temperature_value, temperature_status, temperature_error_code, ph_value, ph_status, ph_error_code, calibration_id, time_unverified, backfilled, ph_calibrated`
 
-## Contract 3 — Web Interface (website ↔ backend)
+CSV thống kê (bucket 1 phút, hoặc 1 giờ nếu khoảng dài), cột:
+`bucket_start, metric, valid_count, error_count, missing_count, excluded_count, unverified_time_count, backfilled_count, out_of_range_count, avg, min, max`
 
-**Người thống nhất:** Quân và Minh. Website gọi API bằng phiên đăng nhập; backend chỉ trả bể mà người dùng có quyền xem/điều khiển. Không cho trình duyệt gọi ESP32 trực tiếp.
+Quy tắc thống kê (SYS-NFR-07): `avg/min/max` chỉ tính số đo hợp lệ, có giờ xác thực và (với pH) đã hiệu chuẩn. Lỗi, thiếu, dữ liệu cũ và pH chưa hiệu chuẩn được đếm riêng, không bao giờ thay bằng 0. Ô trống nghĩa là không có giá trị. Ô văn bản bắt đầu bằng `= + - @` được thêm dấu `'` để không chạy như công thức.
 
-| API | Kết quả chính |
-| --- | --- |
-| `GET /api/v1/tanks/{tank_id}/latest` | `temperature`, `ph` với `status` và `is_stale` riêng; `device_online` |
-| `GET /api/v1/tanks/{tank_id}/readings?from=...&to=...&limit=...&cursor=...` | Dữ liệu lịch sử có phân trang, theo `received_at` tăng dần rồi `message_id` |
-| `POST /api/v1/tanks/{tank_id}/feed-commands` | Tạo một yêu cầu cho ăn; dùng `idempotency_key` để tránh nhấp lặp |
-| `GET /api/v1/tanks/{tank_id}/feed-commands/{command_id}` | Trạng thái và lý do bị chặn/thất bại |
-| `GET /api/v1/tanks/{tank_id}/feeding-schedule` | Lịch hiện hành, múi giờ, trạng thái bật/tắt |
-| `PUT /api/v1/tanks/{tank_id}/feeding-schedule` | Cập nhật lịch sau khi backend kiểm tra quyền và dữ liệu |
+JSON: `{ schema_version: 1, tank_id, from, to, generated_at, readings: [...], stats: { bucket, items: [...] } }` (`dataset=readings` hoặc `stats` chỉ có phần tương ứng). Mỗi số đo trong `readings` có các cờ chất lượng `time_unverified`, `backfilled`, `ph_calibrated`.
 
-### Quy ước giao diện và hành vi
+## E-mail cảnh báo (C8)
 
-| Hạng mục | Quy ước đã chốt |
-| --- | --- |
-| Đọc dữ liệu mới nhất | Website lấy nhiệt độ, pH, thời điểm đo/nhận, trạng thái cảm biến và thiết bị từ backend; không gọi ESP32 trực tiếp. |
-| Tần suất cập nhật | Website polling endpoint `latest` mỗi **15 giây**, đồng bộ với tần suất gửi dữ liệu ở Contract 1. |
-| Gửi lệnh cho ăn | Gửi `idempotency_key` duy nhất cho mỗi thao tác, cùng `source: "manual"`; backend kiểm tra quyền và dữ liệu, chống tạo lệnh trùng. |
-| Trạng thái lệnh | Hiển thị `pending` rồi trạng thái ESP32 phản hồi: `accepted`, `blocked`, `completed`, `failed`, `expired` hoặc `duplicate`; kèm thời điểm và `reason` nếu có. `202` chỉ xác nhận backend đã nhận yêu cầu. |
-| Lịch sử | Hiển thị biểu đồ nhiệt độ, pH và lịch sử cho ăn; cho phép lọc khoảng thời gian và phân trang dữ liệu. |
-| Lịch cho ăn | Backend lưu và kích hoạt lịch, kể cả khi website đóng. Website tạo/sửa/tắt lịch qua API. Mỗi `(schedule_id, local_date, HH:mm)` tạo tối đa một command; các giờ trùng trong cùng lịch được loại bỏ. |
-| Lỗi và mất kết nối | Hiển thị `offline`, lỗi cảm biến, lỗi tải dữ liệu và thời điểm dữ liệu gần nhất. Dữ liệu cũ phải gắn nhãn `Dữ liệu cũ`, không trình bày như số đo hiện tại. |
-
-Với mẫu lỗi, website hiển thị `Không có dữ liệu hợp lệ`; với mẫu cũ hiển thị `Dữ liệu cũ` và thời điểm đo/nhận gần nhất. Backend cung cấp `is_stale` và `device_online` để giao diện hiển thị nhất quán. Nếu backend hoặc thiết bị offline, thao tác cho ăn/lịch không được báo thành công nếu chưa có xác nhận tương ứng.
-
-### Response mẫu và quy tắc thời gian
-
-`device_online` là `true` nếu backend nhận telemetry của thiết bị trong **45 giây** gần nhất. `is_stale` tính riêng mỗi chỉ số: `true` nếu hơn **30 giây** kể từ mẫu hợp lệ gần nhất. Khi `measured_at` đã đồng bộ, dùng thời điểm đo để tính tuổi; dữ liệu gửi bù không trở thành số đo hiện tại. Khi `measured_at: null`, dùng `received_at` làm mốc hiển thị **ước lượng**, trả `time_unverified: true` và không coi thứ tự nhận là thứ tự đo chính xác.
-
-`GET /latest` (`200`; mỗi chỉ số hiển thị trạng thái mẫu nhận gần nhất, `is_stale` dựa trên lần có mẫu hợp lệ gần nhất; mẫu lỗi có `value: null`):
-
-```json
-{
-  "tank_id": "tank-01", "device_online": true,
-  "temperature": {"value": 26.2, "unit": "degC", "status": "ok", "is_stale": false, "measured_at": "2026-12-03T07:00:00Z", "received_at": "2026-12-03T07:00:01Z", "time_unverified": false},
-  "ph": {"value": null, "unit": "pH", "status": "error", "is_stale": true, "measured_at": null, "received_at": "2026-12-03T07:00:01Z", "time_unverified": true}
-}
-```
-
-`GET /readings` (`200`; `next_cursor: null` khi hết trang):
-
-```json
-{"items":[{"device_id":"dev-01","message_id":"dev-01-1042","measured_at":"2026-12-03T07:00:00Z","received_at":"2026-12-03T07:00:01Z","temperature":{"value":26.2,"status":"ok"},"ph":{"value":null,"status":"error"}}],"next_cursor":null}
-```
-
-`GET /feed-commands/{command_id}` (`200`; `pending` là trạng thái backend, các trạng thái còn lại là báo cáo từ ESP32):
-
-```json
-{"command_id":"feed-00042","status":"blocked","reason":"feed_cooldown","created_at":"2026-12-03T07:00:00Z","reported_at":"2026-12-03T07:00:02Z","received_at":"2026-12-03T07:00:03Z"}
-```
-
-`GET /feeding-schedule` và body `PUT /feeding-schedule` cùng cấu trúc; `days_of_week` dùng 1 = thứ Hai đến 7 = Chủ nhật, `times` dùng giờ địa phương `HH:mm`:
-
-```json
-{"schedule_id":"sched-01","enabled":true,"timezone":"Asia/Ho_Chi_Minh","days_of_week":[1,2,3,4,5,6,7],"times":["08:00","18:00"]}
-```
-
-Lỗi API có cùng cấu trúc (ví dụ `400`; `401`, `403`, `404`, `409` dùng HTTP status tương ứng):
-
-```json
-{"error":{"code":"INVALID_SCHEDULE","message":"Giờ cho ăn không hợp lệ","details":{"times":"Dùng HH:mm"}}}
-```
-
-## Contract 4 — Data Analytics (backend ↔ Hằng)
-
-**Người thống nhất:** Quân và Hằng. Phân tích đọc lịch sử đo và sự kiện cho ăn từ backend, không sửa bản ghi cảm biến gốc.
-
-| Dataset | Trường tối thiểu | Quy tắc |
-| --- | --- | --- |
-| `readings` | `tank_id`, `device_id`, `message_id`, `measured_at`, `received_at`, `uptime_ms`, `temperature_value`, `temperature_status`, `ph_value`, `ph_status`, `calibration_id` | °C và pH; `null` khi lỗi; giữ cả thời điểm đo và nhận. |
-| `feed_events` | `tank_id`, `command_id`, `source`, `created_at`, `expires_at`, `final_status`, `reason`, `reported_at` | Phân biệt yêu cầu, chu trình servo hoàn tất và thức ăn thực sự rơi (chưa đo). |
-
-Khóa duy nhất tương ứng `(device_id, message_id)` và `command_id`. Không nội suy dữ liệu thiếu mà không gắn cờ; loại `invalid`, `missing`, `stale`, `uncalibrated` khỏi thống kê số đo hợp lệ nhưng giữ trong đánh giá chất lượng. Dữ liệu gửi bù hoặc thiếu đồng bộ giờ phải được gắn cờ và không âm thầm sắp như thời gian đo chính xác.
-
-### Quy ước chất lượng, tổng hợp và lưu trữ
-
-| Hạng mục | Quy ước đã chốt |
-| --- | --- |
-| `stale` | Một chỉ số nhiệt độ hoặc pH được đánh dấu `stale` nếu không có mẫu hợp lệ mới trong **30 giây** (bỏ lỡ hai chu kỳ gửi 15 giây). Đánh dấu riêng từng chỉ số. Giữ mẫu cũ trong lịch sử, nhưng không dùng làm số đo hiện tại hoặc trong thống kê số đo hợp lệ. |
-| Hiệu chuẩn pH | Sai lệch tối đa cho phép là **±0.1 pH** so với dung dịch chuẩn tại lần hiệu chuẩn. Nếu vượt ngưỡng, gắn cờ `uncalibrated` và loại số đo pH khỏi thống kê hợp lệ cho đến khi hiệu chuẩn lại. |
-| Khoảng tổng hợp | Chia thời gian UTC thành các khoảng **1 phút** `[đầu phút, đầu phút kế tiếp)`. Mỗi chỉ số lưu `valid_count`, `error_count`, `missing_count`, `avg`, `min`, `max` riêng; không có mẫu hợp lệ thì ba giá trị thống kê là `null`. Mẫu chưa đồng bộ giờ hoặc gửi bù không được âm thầm gán vào phút đo hiện tại; phân loại riêng để kiểm tra trước khi tổng hợp theo thời gian đo. |
-| Múi giờ báo cáo | Lưu thời gian chuẩn UTC; báo cáo và hiển thị theo `Asia/Ho_Chi_Minh`. |
-| Thời gian lưu | Lưu readings và feed events chi tiết trong **12 tháng**, sau đó xóa dữ liệu chi tiết. Có thể giữ thống kê tổng hợp theo ngày để xem xu hướng lâu dài. |
-| Xuất và truy cập | Backend cung cấp dữ liệu qua API có phân quyền theo bể; hỗ trợ xuất CSV khi cần phân tích. |
-
-Ngưỡng ±0.1 pH là tiêu chí chất lượng dữ liệu của dự án; cần được đối chiếu với độ chính xác thực tế của đầu dò và quy trình hiệu chuẩn.
+Gửi khi cảnh báo ngưỡng mở và khi cảnh báo chuyển từ `warning` sang `critical` (WEB-FR-25). Mỗi cảnh báo + mức độ tối đa 1 e-mail mỗi 15 phút. Gửi bất đồng bộ, hết hạn sau 10 giây, thử lại 1 lần. Nội dung tiếng Việt: tên bể, chỉ số, giá trị, ngưỡng, mức độ, thời gian (giờ Việt Nam) và đường dẫn tới trang Cảnh báo.
